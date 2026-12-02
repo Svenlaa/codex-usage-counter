@@ -356,7 +356,7 @@ function printReport(report, months) {
   }
 
   const unpricedModels = new Set([...report.byModelMonth.values()]
-    .filter((bucket) => bucket.unpriced && months.includes(bucket.month))
+    .filter((bucket) => bucket.unpriced && bucket.model.startsWith("gpt-") && months.includes(bucket.month))
     .map((bucket) => bucket.model));
   if (unpricedModels.size) {
     console.log(`Usage excluded from cost estimates for models without a rate: ${[...unpricedModels].sort().join(", ")}`);
