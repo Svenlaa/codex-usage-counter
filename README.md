@@ -38,9 +38,4 @@ without a known rate. Codex auto-review is free when signed in with a ChatGPT ac
 [Codex plan usage](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
 
 ChatGPT subscription allowances and workspace credits are tracked in ChatGPT
-under **Settings → Usage**. Through December 31, 2026, supported Fast mode
-requests use the Standard speed rate for Business Standard and Premium seats.
-Eligible seats in Business workspaces created November 23 through December 7,
-2026, also receive double weekly Work and Codex allowance through December 31.
-The promotion applies to the Business plan's usage meter.
-[ChatGPT Business models and limits](https://help.openai.com/en/articles/12003714-chatgpt-business-models-and-limits)
+under **Settings → Usage**.
