@@ -4,7 +4,6 @@ import fs from "node:fs";
 import { readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
 import { compose } from "node:stream";
 import { createZstdDecompress } from "node:zlib";
 import { calculateCost } from "./pricing.js";
@@ -13,6 +12,7 @@ const HOME = os.homedir();
 const codexHome = process.env.CODEX_HOME || path.join(HOME, ".codex");
 const DEFAULT_MONTHS = 3;
 const ROLLOUT_CHUNK_SIZE = 256 * 1024;
+const ROLLOUT_HEADER_BYTES = 256;
 const ROLLOUT_HEADER = /^\{"timestamp":"[^"\\]*",(?:"ordinal":\d+,)?"type":"([a-z_]+)","payload":(?:\{"type":"([a-z_]+)")?/;
 const DEFAULT_SESSION_DIRS = ["sessions", "archived_sessions"].map((dir) => path.join(codexHome, dir));
 const JETBRAINS_CACHE_ROOTS = {
@@ -201,9 +201,8 @@ async function* readSessionUsage(file) {
   let inheritedUntil;
   const fallbackMonth = inferMonthFromPath(file);
   const input = await openRollout(file);
-  const lines = readline.createInterface({ input, crlfDelay: Infinity });
 
-  for await (const line of lines) {
+  for await (const line of readUsageLines(input)) {
     const record = parseJsonLine(line);
     if (!record) continue;
 
@@ -281,25 +280,64 @@ async function openRollout(file) {
     : source;
 }
 
-function parseJsonLine(line) {
-  // Codex writes type headers before the payload. Skip transcript records
-  // without parsing their payloads. Other layouts still go through JSON.parse.
-  const header = ROLLOUT_HEADER.exec(line);
+async function* readUsageLines(input) {
+  let fragments = [];
+  let discard = false;
+
+  for await (const chunk of input) {
+    let start = 0;
+    let lf = chunk.indexOf(0x0a);
+    let cr = chunk.indexOf(0x0d);
+    while (lf !== -1 || cr !== -1) {
+      const end = cr === -1 || (lf !== -1 && lf < cr) ? lf : cr;
+      if (fragments.length) {
+        fragments.push(chunk.subarray(start, end));
+        yield Buffer.concat(fragments).toString("utf8");
+        fragments = [];
+      } else if (!discard) {
+        const prefix = chunk.toString("utf8", start, Math.min(end, start + ROLLOUT_HEADER_BYTES));
+        if (isUsageLine(prefix)) {
+          yield end - start <= ROLLOUT_HEADER_BYTES ? prefix : chunk.toString("utf8", start, end);
+        }
+      }
+
+      start = end + 1;
+      discard = false;
+      if (end === lf) lf = chunk.indexOf(0x0a, start);
+      if (end === cr) cr = chunk.indexOf(0x0d, start);
+    }
+
+    if (start < chunk.length && !discard) {
+      // Discard the rest of a transcript line as it streams in.
+      discard = !fragments.length && !isUsageLine(chunk.toString("utf8", start, start + ROLLOUT_HEADER_BYTES));
+      if (!discard) fragments.push(chunk.subarray(start));
+    }
+  }
+
+  if (fragments.length) yield Buffer.concat(fragments).toString("utf8");
+}
+
+function isUsageLine(prefix) {
+  // An unfamiliar or incomplete header still goes through JSON.parse.
+  const header = ROLLOUT_HEADER.exec(prefix);
   if (header) {
     const [, type, eventType] = header;
     switch (type) {
       case "session_meta":
       case "turn_context":
       case "token_usage_record":
-        break;
+        return true;
       case "event_msg":
-        if (eventType && eventType !== "token_count" && eventType !== "thread_settings_applied") return null;
-        break;
+        return !eventType || eventType === "token_count" || eventType === "thread_settings_applied";
       default:
-        return null;
+        return false;
     }
   }
 
+  return true;
+}
+
+function parseJsonLine(line) {
   if (!line.trim()) return null;
 
   try {

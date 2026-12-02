@@ -31,7 +31,7 @@ test("reads compressed and legacy rollouts without charging mirrored or inherite
     info: { total_token_usage: totalUsage, last_token_usage: usage },
   });
   const context = (ordinal, model) => record(ordinal, "turn_context", { model });
-  const jsonl = (records) => records.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+  const jsonl = (records) => records.map((entry) => JSON.stringify(entry)).join("\r\n") + "\r\n";
 
   const legacy = jsonl([
     context(0, "gpt-5.3-codex"),
@@ -85,7 +85,7 @@ test("starts legacy child deltas at the inherited snapshot and accepts a reset",
     snapshot(4, 50_000),
   ];
   await writeFile(path.join(root, "rollout-2026-11-29T10-00-00-example.jsonl"),
-    events.map((entry) => JSON.stringify(entry)).join("\n"));
+    events.map((entry) => JSON.stringify(entry)).join("\r"));
 
   const output = execFileSync(process.execPath, [cli, root], { encoding: "utf8" });
   assert.match(output, /2026-11.*gpt-6\.2-sol\s+\$0\.30/);
