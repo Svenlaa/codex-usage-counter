@@ -13,7 +13,7 @@ const HOME = os.homedir();
 const codexHome = process.env.CODEX_HOME || path.join(HOME, ".codex");
 const DEFAULT_MONTHS = 3;
 const ROLLOUT_CHUNK_SIZE = 256 * 1024;
-const ROLLOUT_BATCH_SIZE = 8;
+const ROLLOUT_BATCH_SIZE = 16;
 const ROLLOUT_HEADER_BYTES = 256;
 const ROLLOUT_HEADER = /^\{"timestamp":"[^"\\]*",(?:"ordinal":\d+,)?"type":"([a-z_]+)","payload":(?:\{"type":"([a-z_]+)")?/;
 const DEFAULT_SESSION_DIRS = ["sessions", "archived_sessions"].map((dir) => path.join(codexHome, dir));
