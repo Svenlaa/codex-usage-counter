@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -130,6 +130,42 @@ test("reuses unchanged rollouts and refreshes changed or damaged cache entries",
   await writeFile(path.join(directory, cacheFile), "{");
   assert.deepEqual(await scan(), [{ model: "gpt-6-astra" }]);
   assert.equal(reads, 3);
+});
+
+test("skips old compressed rollouts and includes older chats with recent usage", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "codex-usage-relevant-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const writeRollout = async (started, modified, timestamp) => {
+    const file = path.join(root, `rollout-${started}T12-00-00-example.jsonl.zst`);
+    const records = timestamp ? [
+      { timestamp, type: "turn_context", payload: { model: "gpt-6.2-sol" } },
+      { timestamp, type: "token_usage_record", payload: { usage: { input_tokens: 100_000 } } },
+    ] : [];
+    await writeFile(file, zstdCompressSync(records.map((record) => JSON.stringify(record)).join("\n")));
+    const time = new Date(modified);
+    await utimes(file, time, time);
+    return realpath(file);
+  };
+
+  const old = await writeRollout("2026-03-12", "2026-03-12", "2026-03-12T12:00:00Z");
+  const resumed = await writeRollout("2026-03-13", "2026-09-10", "2026-09-10T12:00:00Z");
+  await writeRollout("2026-11-15", "2026-11-15", "2026-11-15T12:00:00Z");
+  await writeRollout("2026-12-01", "2026-12-01");
+
+  const output = runUsage(root, "--months", "2");
+  assert.match(output, /2026-09.*\$0\.20/);
+  assert.match(output, /2026-11.*\$0\.20/);
+  assert.doesNotMatch(output, /2026-03/);
+  const [cacheFile] = await readdir(path.join(root, "cache"));
+  const cached = new Map(JSON.parse(await readFile(path.join(root, "cache", cacheFile), "utf8")));
+  assert.ok(cached.has(resumed));
+  assert.ok(!cached.has(old));
+  assert.equal(runUsage(root, "--full-scan", "--months", "2"), output);
+  assert.match(runUsage(root, "--months", "3"), /2026-03.*\$0\.20/);
+
+  await writeRollout("2026-03-14", "2026-03-14", "2026-12-02T12:00:00Z");
+  assert.match(runUsage(root, "--full-scan", "--months", "1"), /2026-12.*\$0\.20/);
+  assert.match(runUsage(root, "--months", "1"), /2026-12.*\$0\.20/);
 });
 
 test("prices cached input, cache writes, long context, and recorded service tiers", () => {

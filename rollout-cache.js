@@ -12,19 +12,26 @@ export async function loadRolloutCache(directory, sessionDirs) {
   const next = new Map();
   let changed = false;
 
+  async function inspect(file) {
+    const metadata = await fileMetadata(file);
+    const saved = previous.get(file);
+    const cached = metadata && saved?.fingerprint === metadata.fingerprint && Array.isArray(saved.entries)
+      ? saved.entries
+      : null;
+    if (cached) next.set(file, saved);
+    return { file, metadata, cached };
+  }
+
   return {
-    async read(file, readUsage) {
-      const before = await fileFingerprint(file);
-      const cached = previous.get(file);
-      if (before && cached?.fingerprint === before && Array.isArray(cached.entries)) {
-        next.set(file, cached);
-        return cached.entries;
-      }
+    inspect,
+    async read(file, readUsage, inspected) {
+      const { metadata, cached } = inspected ?? await inspect(file);
+      if (cached) return cached;
 
       const entries = await readUsage(file);
       // A rollout can grow or be replaced while it is being scanned.
-      if (before && before === await fileFingerprint(file)) {
-        next.set(file, { fingerprint: before, entries });
+      if (metadata && metadata.fingerprint === (await fileMetadata(file))?.fingerprint) {
+        next.set(file, { fingerprint: metadata.fingerprint, entries });
         changed = true;
       }
       return entries;
@@ -54,10 +61,13 @@ async function readCacheFile(file) {
   }
 }
 
-async function fileFingerprint(file) {
+async function fileMetadata(file) {
   try {
     const stats = await stat(file, { bigint: true });
-    return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
+    return {
+      fingerprint: `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`,
+      modifiedAt: Number(stats.mtimeMs),
+    };
   } catch {
     return null;
   }

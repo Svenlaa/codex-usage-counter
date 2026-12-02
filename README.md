@@ -15,8 +15,12 @@ pnpm start
 ./codex-usage.js --months 12 ~/.codex/sessions /path/to/other/sessions
 ```
 
-By default, the report shows the latest three months with recorded usage. It reads
-plain `.jsonl` and Zstandard-compressed `.jsonl.zst` rollouts from:
+By default, the report shows the latest three months with recorded usage. The
+counter checks rollout metadata and opens older files when it needs them to
+fill the report. An older chat with a recent write can still contribute usage.
+Use `--full-scan` for restored or imported history with backdated file
+timestamps. The counter supports plain `.jsonl` and Zstandard-compressed
+`.jsonl.zst` rollouts from:
 
 - `$CODEX_HOME/sessions` and `$CODEX_HOME/archived_sessions` (`~/.codex` by default)
 - JetBrains `*/aia/codex/sessions` under `~/Library/Caches/JetBrains` on macOS,

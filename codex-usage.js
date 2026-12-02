@@ -14,6 +14,7 @@ const codexHome = process.env.CODEX_HOME || path.join(HOME, ".codex");
 const DEFAULT_MONTHS = 3;
 const ROLLOUT_CHUNK_SIZE = 256 * 1024;
 const ROLLOUT_CONCURRENCY = 16;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const ROLLOUT_HEADER_BYTES = 256;
 const ROLLOUT_HEADER = /^\{"timestamp":"[^"\\]*",(?:"ordinal":\d+,)?"type":"([a-z_]+)","payload":(?:\{"type":"([a-z_]+)")?/;
 const DEFAULT_SESSION_DIRS = ["sessions", "archived_sessions"].map((dir) => path.join(codexHome, dir));
@@ -47,9 +48,11 @@ async function main() {
 
   const files = await listRollouts(sessionDirs);
   const cache = await loadRolloutCache(ROLLOUT_CACHE_DIR, sessionDirs);
-  const report = await buildUsageReport(files, cache);
+  const report = options.fullScan
+    ? summarizeRollouts(await readRollouts(files.map((file) => ({ file })), cache), files)
+    : await readRelevantRollouts(files, cache, options.months);
   await cache.save();
-  const months = [...report.months].filter((month) => month !== "unknown").sort().slice(-options.months);
+  const months = latestMonths(report, options.months);
   if (report.months.has("unknown")) months.push("unknown");
 
   printReport(report, months);
@@ -61,12 +64,18 @@ function parseArgs(args) {
   const options = {
     months: DEFAULT_MONTHS,
     sessionDirs: [],
+    fullScan: false,
   };
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
 
     if (arg === "--") continue;
+
+    if (arg === "--full-scan") {
+      options.fullScan = true;
+      continue;
+    }
 
     if (arg === "--months" || arg === "-m") {
       options.months = parsePositiveInteger(args[++index], "--months");
@@ -86,10 +95,11 @@ function parseArgs(args) {
 }
 
 function printUsageAndExit(exitCode) {
-  console.log(`Usage: node codex-usage.js [--months N] [sessions-dir ...]
+  console.log(`Usage: node codex-usage.js [--months N] [--full-scan] [sessions-dir ...]
 
 Reads local Codex .jsonl and .jsonl.zst rollouts and estimates monthly API token costs.
 Defaults to the latest ${DEFAULT_MONTHS} months.
+Use --full-scan for histories with unreliable file timestamps.
 Default session dirs:
   ${DEFAULT_SESSION_DIRS.join("\n  ")}${JETBRAINS_CACHE_DIR
     ? `\n  ${path.join(JETBRAINS_CACHE_DIR, "*", "aia", "codex", "sessions")}`
@@ -176,21 +186,89 @@ async function listRollouts(roots) {
   return [...files.values()].sort();
 }
 
-async function buildUsageReport(files, cache) {
-  const report = { byModelMonth: new Map(), months: new Set() };
-  const seenResponses = new Set();
-  const rollouts = new Array(files.length);
+async function readRelevantRollouts(files, cache, monthCount) {
+  const candidates = await Promise.all(files.map(cache.inspect));
+  const byMonth = new Map();
+  let pending = [];
+  for (const candidate of candidates) {
+    const bound = latestPossibleMonth(candidate);
+    if (bound === null) {
+      pending.push(candidate);
+    } else if (bound !== "") {
+      const group = byMonth.get(bound) ?? [];
+      group.push(candidate);
+      byMonth.set(bound, group);
+    }
+  }
+
+  const bounds = [...byMonth.keys()].sort().reverse();
+  const rollouts = new Map();
   let next = 0;
-  const readRollouts = async () => {
-    while (next < files.length) {
-      const index = next++;
-      rollouts[index] = await cache.read(files[index], readRolloutUsage);
+  let report = summarizeRollouts(rollouts, files);
+  while (pending.length || next < bounds.length) {
+    const months = latestMonths(report, monthCount);
+    const missing = monthCount - months.length;
+    const cutoff = missing ? null : months[0];
+    const start = next;
+    while (next < bounds.length && (cutoff ? bounds[next] >= cutoff : next - start < missing)) {
+      for (const candidate of byMonth.get(bounds[next++])) pending.push(candidate);
+    }
+    if (!pending.length) break;
+
+    await readRollouts(pending, cache, rollouts);
+    report = summarizeRollouts(rollouts, files);
+    pending = [];
+  }
+  return report;
+}
+
+function latestPossibleMonth({ file, metadata, cached }) {
+  if (cached) {
+    let latest = "";
+    for (const { month } of cached) {
+      if (month === "unknown") return null;
+      if (month > latest) latest = month;
+    }
+    return latest;
+  }
+
+  const date = path.basename(file).match(/^rollout-(\d{4}-\d{2})-\d{2}T\d{2}-\d{2}-\d{2}-.+\.jsonl(?:\.zst)?$/);
+  if (!date || !metadata) return null;
+
+  // Use last write time, since a rollout can be resumed long after its filename date.
+  // Allow a day around month boundaries for timezone offsets and clock drift.
+  const modified = new Date(metadata.modifiedAt + DAY_MS);
+  if (!Number.isFinite(modified.getTime())) return null;
+  const modifiedMonth = modified.toISOString().slice(0, 7);
+  return modifiedMonth > date[1] ? modifiedMonth : date[1];
+}
+
+function latestMonths(report, count) {
+  return [...report.months].filter((month) => month !== "unknown").sort().slice(-count);
+}
+
+async function readRollouts(candidates, cache, rollouts = new Map()) {
+  let next = 0;
+  const readNext = async () => {
+    while (next < candidates.length) {
+      const candidate = candidates[next++];
+      const { file } = candidate;
+      const inspected = "metadata" in candidate ? candidate : undefined;
+      rollouts.set(file, await cache.read(file, readRolloutUsage, inspected));
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(files.length, ROLLOUT_CONCURRENCY) }, readRollouts));
+  await Promise.all(Array.from({ length: Math.min(candidates.length, ROLLOUT_CONCURRENCY) }, readNext));
+  return rollouts;
+}
+
+function summarizeRollouts(rollouts, files) {
+  const report = { byModelMonth: new Map(), months: new Set() };
+  const seenResponses = new Set();
   // Keep the original file order when aggregating and deduplicating responses.
-  for (const entries of rollouts) {
+  for (const file of files) {
+    const entries = rollouts.get(file);
+    if (!entries) continue;
     for (const entry of entries) {
       if (entry.responseId) {
         if (seenResponses.has(entry.responseId)) continue;
