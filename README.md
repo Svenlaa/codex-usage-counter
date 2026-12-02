@@ -12,6 +12,7 @@ ChatGPT Work sessions stored as Codex rollouts. Requires Node.js 22.15+ on the
 ./codex-usage.js
 pnpm start
 ./codex-usage.js --months 6
+./codex-usage.js --no-cache
 ./codex-usage.js --months 12 ~/.codex/sessions /path/to/other/sessions
 ```
 
@@ -33,7 +34,8 @@ cloud-only work are outside the report's local rollout coverage.
 Repeat runs cache parsed usage from unchanged rollouts in the user's OS cache
 directory. The cache stores rollout paths, timestamps, response IDs, model
 metadata, and token counts. Set `CODEX_USAGE_CACHE_DIR` to use a different
-cache location.
+cache location. Use `--no-cache` to skip both reading and writing the cache for
+one run. Combine it with `--full-scan` to read every rollout from disk.
 
 ## How costs are estimated
 

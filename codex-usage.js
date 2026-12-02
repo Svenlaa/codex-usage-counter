@@ -47,7 +47,7 @@ async function main() {
     : await discoverDefaultSessionDirs();
 
   const files = await listRollouts(sessionDirs);
-  const cache = await loadRolloutCache(ROLLOUT_CACHE_DIR, sessionDirs);
+  const cache = await loadRolloutCache(options.noCache ? null : ROLLOUT_CACHE_DIR, sessionDirs);
   const report = options.fullScan
     ? summarizeRollouts(await readRollouts(files.map((file) => ({ file })), cache), files)
     : await readRelevantRollouts(files, cache, options.months);
@@ -65,6 +65,7 @@ function parseArgs(args) {
     months: DEFAULT_MONTHS,
     sessionDirs: [],
     fullScan: false,
+    noCache: false,
   };
 
   for (let index = 0; index < args.length; index++) {
@@ -74,6 +75,11 @@ function parseArgs(args) {
 
     if (arg === "--full-scan") {
       options.fullScan = true;
+      continue;
+    }
+
+    if (arg === "--no-cache") {
+      options.noCache = true;
       continue;
     }
 
@@ -95,11 +101,12 @@ function parseArgs(args) {
 }
 
 function printUsageAndExit(exitCode) {
-  console.log(`Usage: node codex-usage.js [--months N] [--full-scan] [sessions-dir ...]
+  console.log(`Usage: node codex-usage.js [--months N] [--full-scan] [--no-cache] [sessions-dir ...]
 
 Reads local Codex .jsonl and .jsonl.zst rollouts and estimates monthly API token costs.
 Defaults to the latest ${DEFAULT_MONTHS} months.
 Use --full-scan for histories with unreliable file timestamps.
+Use --no-cache to skip reading and writing the usage cache.
 Default session dirs:
   ${DEFAULT_SESSION_DIRS.join("\n  ")}${JETBRAINS_CACHE_DIR
     ? `\n  ${path.join(JETBRAINS_CACHE_DIR, "*", "aia", "codex", "sessions")}`

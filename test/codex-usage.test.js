@@ -152,7 +152,10 @@ test("skips old compressed rollouts and includes older chats with recent usage",
   await writeRollout("2026-11-15", "2026-11-15", "2026-11-15T12:00:00Z");
   await writeRollout("2026-12-01", "2026-12-01");
 
+  const uncached = runUsage(root, "--no-cache", "--months", "2");
+  assert.ok(!(await readdir(root)).includes("cache"));
   const output = runUsage(root, "--months", "2");
+  assert.equal(uncached, output);
   assert.match(output, /2026-09.*\$0\.20/);
   assert.match(output, /2026-11.*\$0\.20/);
   assert.doesNotMatch(output, /2026-03/);
@@ -164,7 +167,10 @@ test("skips old compressed rollouts and includes older chats with recent usage",
   assert.match(runUsage(root, "--months", "3"), /2026-03.*\$0\.20/);
 
   await writeRollout("2026-03-14", "2026-03-14", "2026-12-02T12:00:00Z");
-  assert.match(runUsage(root, "--full-scan", "--months", "1"), /2026-12.*\$0\.20/);
+  const backdated = runUsage(root, "--full-scan", "--months", "1");
+  assert.match(backdated, /2026-12.*\$0\.20/);
+  assert.equal(runUsage(root, "--full-scan", "--no-cache", "--months", "1"), backdated);
+  assert.match(runUsage(root, "--no-cache", "--months", "1"), /2026-11.*\$0\.20/);
   assert.match(runUsage(root, "--months", "1"), /2026-12.*\$0\.20/);
 });
 

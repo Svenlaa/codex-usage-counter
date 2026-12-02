@@ -6,9 +6,9 @@ import path from "node:path";
 const CACHE_VERSION = 1;
 
 export async function loadRolloutCache(directory, sessionDirs) {
-  const scope = createHash("sha256").update(JSON.stringify([...sessionDirs].sort())).digest("hex");
-  const cacheFile = path.join(directory, `rollouts-v${CACHE_VERSION}-${scope}.json`);
-  const previous = await readCacheFile(cacheFile);
+  const scope = directory && createHash("sha256").update(JSON.stringify([...sessionDirs].sort())).digest("hex");
+  const cacheFile = directory && path.join(directory, `rollouts-v${CACHE_VERSION}-${scope}.json`);
+  const previous = cacheFile ? await readCacheFile(cacheFile) : new Map();
   const next = new Map();
   let changed = false;
 
@@ -25,6 +25,8 @@ export async function loadRolloutCache(directory, sessionDirs) {
   return {
     inspect,
     async read(file, readUsage, inspected) {
+      if (!cacheFile) return readUsage(file);
+
       const { metadata, cached } = inspected ?? await inspect(file);
       if (cached) return cached;
 
@@ -38,7 +40,7 @@ export async function loadRolloutCache(directory, sessionDirs) {
     },
 
     async save() {
-      if (!changed && next.size === previous.size) return;
+      if (!cacheFile || (!changed && next.size === previous.size)) return;
 
       const temporary = `${cacheFile}.${randomUUID()}.tmp`;
       try {
