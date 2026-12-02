@@ -12,6 +12,7 @@ const HOME = os.homedir();
 const codexHome = process.env.CODEX_HOME || path.join(HOME, ".codex");
 const DEFAULT_MONTHS = 3;
 const ROLLOUT_CHUNK_SIZE = 256 * 1024;
+const ROLLOUT_BATCH_SIZE = 8;
 const ROLLOUT_HEADER_BYTES = 256;
 const ROLLOUT_HEADER = /^\{"timestamp":"[^"\\]*",(?:"ordinal":\d+,)?"type":"([a-z_]+)","payload":(?:\{"type":"([a-z_]+)")?/;
 const DEFAULT_SESSION_DIRS = ["sessions", "archived_sessions"].map((dir) => path.join(codexHome, dir));
@@ -174,9 +175,10 @@ async function buildUsageReport(files) {
   const report = { byModelMonth: new Map(), months: new Set() };
   const seenResponses = new Set();
 
-  for (const file of files) {
-    try {
-      for await (const entry of readSessionUsage(file)) {
+  for (let start = 0; start < files.length; start += ROLLOUT_BATCH_SIZE) {
+    const batch = await Promise.all(files.slice(start, start + ROLLOUT_BATCH_SIZE).map(readRolloutUsage));
+    for (const entries of batch) {
+      for (const entry of entries) {
         if (entry.responseId) {
           if (seenResponses.has(entry.responseId)) continue;
           seenResponses.add(entry.responseId);
@@ -184,12 +186,18 @@ async function buildUsageReport(files) {
 
         addUsage(report, entry);
       }
-    } catch (error) {
-      throw new Error(`Could not read rollout ${file}: ${error.message}`, { cause: error });
     }
   }
 
   return report;
+}
+
+async function readRolloutUsage(file) {
+  try {
+    return await Array.fromAsync(readSessionUsage(file));
+  } catch (error) {
+    throw new Error(`Could not read rollout ${file}: ${error.message}`, { cause: error });
+  }
 }
 
 async function* readSessionUsage(file) {
