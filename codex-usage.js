@@ -7,6 +7,7 @@ import path from "node:path";
 import { compose } from "node:stream";
 import { createZstdDecompress } from "node:zlib";
 import { calculateCost } from "./pricing.js";
+import { loadRolloutCache } from "./rollout-cache.js";
 
 const HOME = os.homedir();
 const codexHome = process.env.CODEX_HOME || path.join(HOME, ".codex");
@@ -16,13 +17,15 @@ const ROLLOUT_BATCH_SIZE = 8;
 const ROLLOUT_HEADER_BYTES = 256;
 const ROLLOUT_HEADER = /^\{"timestamp":"[^"\\]*",(?:"ordinal":\d+,)?"type":"([a-z_]+)","payload":(?:\{"type":"([a-z_]+)")?/;
 const DEFAULT_SESSION_DIRS = ["sessions", "archived_sessions"].map((dir) => path.join(codexHome, dir));
-const JETBRAINS_CACHE_ROOTS = {
+const USER_CACHE_ROOTS = {
   darwin: path.join(HOME, "Library", "Caches"),
   linux: process.env.XDG_CACHE_HOME || path.join(HOME, ".cache"),
   win32: process.env.LOCALAPPDATA || path.join(HOME, "AppData", "Local"),
 };
-const jetbrainsCacheRoot = JETBRAINS_CACHE_ROOTS[os.platform()];
-const JETBRAINS_CACHE_DIR = jetbrainsCacheRoot && path.join(jetbrainsCacheRoot, "JetBrains");
+const userCacheRoot = USER_CACHE_ROOTS[os.platform()];
+const JETBRAINS_CACHE_DIR = userCacheRoot && path.join(userCacheRoot, "JetBrains");
+const ROLLOUT_CACHE_DIR = process.env.CODEX_USAGE_CACHE_DIR
+  || path.join(userCacheRoot ?? path.join(HOME, ".cache"), "codex-usage-counter");
 
 const moneyFormatter = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -43,7 +46,9 @@ async function main() {
     : await discoverDefaultSessionDirs();
 
   const files = await listRollouts(sessionDirs);
-  const report = await buildUsageReport(files);
+  const cache = await loadRolloutCache(ROLLOUT_CACHE_DIR, sessionDirs);
+  const report = await buildUsageReport(files, cache);
+  await cache.save();
   const months = [...report.months].filter((month) => month !== "unknown").sort().slice(-options.months);
   if (report.months.has("unknown")) months.push("unknown");
 
@@ -171,12 +176,14 @@ async function listRollouts(roots) {
   return [...files.values()].sort();
 }
 
-async function buildUsageReport(files) {
+async function buildUsageReport(files, cache) {
   const report = { byModelMonth: new Map(), months: new Set() };
   const seenResponses = new Set();
 
   for (let start = 0; start < files.length; start += ROLLOUT_BATCH_SIZE) {
-    const batch = await Promise.all(files.slice(start, start + ROLLOUT_BATCH_SIZE).map(readRolloutUsage));
+    const batch = await Promise.all(
+      files.slice(start, start + ROLLOUT_BATCH_SIZE).map((file) => cache.read(file, readRolloutUsage)),
+    );
     for (const entries of batch) {
       for (const entry of entries) {
         if (entry.responseId) {

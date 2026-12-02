@@ -1,14 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { calculateCost } from "../pricing.js";
+import { loadRolloutCache } from "../rollout-cache.js";
 
 const cli = fileURLToPath(new URL("../codex-usage.js", import.meta.url));
+
+function runUsage(root, ...dirs) {
+  return execFileSync(process.execPath, [cli, root, ...dirs], {
+    encoding: "utf8",
+    env: { ...process.env, CODEX_USAGE_CACHE_DIR: path.join(root, "cache") },
+  });
+}
 
 test("reads compressed and legacy rollouts without charging mirrored or inherited usage", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "codex-usage-"));
@@ -63,7 +71,8 @@ test("reads compressed and legacy rollouts without charging mirrored or inherite
   ]);
   await writeFile(path.join(archives, "modern.jsonl.zst"), zstdCompressSync(modern));
 
-  const output = execFileSync(process.execPath, [cli, root, archives], { encoding: "utf8" });
+  const output = runUsage(root, archives);
+  assert.equal(runUsage(root, archives), output);
   assert.match(output, /gpt-5\.3-codex\s+\$0\.24/);
   assert.match(output, /gpt-6\.2-sol\s+\$0\.82/);
   assert.match(output, /TOTAL.*\$1\.06/);
@@ -87,8 +96,40 @@ test("starts legacy child deltas at the inherited snapshot and accepts a reset",
   await writeFile(path.join(root, "rollout-2026-11-29T10-00-00-example.jsonl"),
     events.map((entry) => JSON.stringify(entry)).join("\r"));
 
-  const output = execFileSync(process.execPath, [cli, root], { encoding: "utf8" });
+  const output = runUsage(root);
   assert.match(output, /2026-11.*gpt-6\.2-sol\s+\$0\.30/);
+});
+
+test("reuses unchanged rollouts and refreshes changed or damaged cache entries", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "codex-usage-cache-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const rollout = path.join(root, "rollout.jsonl");
+  const directory = path.join(root, "cache");
+  let reads = 0;
+  const readUsage = async (file) => {
+    reads++;
+    return [{ model: await readFile(file, "utf8") }];
+  };
+  const scan = async () => {
+    const cache = await loadRolloutCache(directory, [root]);
+    const entries = await cache.read(rollout, readUsage);
+    await cache.save();
+    return entries;
+  };
+
+  await writeFile(rollout, "gpt-6.2-sol");
+  assert.deepEqual(await scan(), [{ model: "gpt-6.2-sol" }]);
+  assert.deepEqual(await scan(), [{ model: "gpt-6.2-sol" }]);
+  assert.equal(reads, 1);
+
+  await writeFile(rollout, "gpt-6-astra");
+  assert.deepEqual(await scan(), [{ model: "gpt-6-astra" }]);
+  assert.equal(reads, 2);
+
+  const [cacheFile] = await readdir(directory);
+  await writeFile(path.join(directory, cacheFile), "{");
+  assert.deepEqual(await scan(), [{ model: "gpt-6-astra" }]);
+  assert.equal(reads, 3);
 });
 
 test("prices cached input, cache writes, long context, and recorded service tiers", () => {

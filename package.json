@@ -10,7 +10,7 @@
     "codex-usage": "./codex-usage.js"
   },
   "scripts": {
-    "check": "node --check codex-usage.js && node --check pricing.js",
+    "check": "node --check codex-usage.js && node --check pricing.js && node --check rollout-cache.js",
     "test": "node --test",
     "start": "node codex-usage.js"
   }

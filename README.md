@@ -26,6 +26,11 @@ plain `.jsonl` and Zstandard-compressed `.jsonl.zst` rollouts from:
 Pass custom directories to override discovery. Regular ChatGPT chats and
 cloud-only work are outside the report's local rollout coverage.
 
+Repeat runs cache parsed usage from unchanged rollouts in the user's OS cache
+directory. The cache stores rollout paths, timestamps, response IDs, model
+metadata, and token counts. Set `CODEX_USAGE_CACHE_DIR` to use a different
+cache location.
+
 ## How costs are estimated
 
 The report uses global USD API token rates, with model-specific cache discounts,
