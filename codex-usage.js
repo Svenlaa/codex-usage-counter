@@ -13,7 +13,7 @@ const HOME = os.homedir();
 const codexHome = process.env.CODEX_HOME || path.join(HOME, ".codex");
 const DEFAULT_MONTHS = 3;
 const ROLLOUT_CHUNK_SIZE = 256 * 1024;
-const ROLLOUT_BATCH_SIZE = 16;
+const ROLLOUT_CONCURRENCY = 16;
 const ROLLOUT_HEADER_BYTES = 256;
 const ROLLOUT_HEADER = /^\{"timestamp":"[^"\\]*",(?:"ordinal":\d+,)?"type":"([a-z_]+)","payload":(?:\{"type":"([a-z_]+)")?/;
 const DEFAULT_SESSION_DIRS = ["sessions", "archived_sessions"].map((dir) => path.join(codexHome, dir));
@@ -179,20 +179,25 @@ async function listRollouts(roots) {
 async function buildUsageReport(files, cache) {
   const report = { byModelMonth: new Map(), months: new Set() };
   const seenResponses = new Set();
+  const rollouts = new Array(files.length);
+  let next = 0;
+  const readRollouts = async () => {
+    while (next < files.length) {
+      const index = next++;
+      rollouts[index] = await cache.read(files[index], readRolloutUsage);
+    }
+  };
 
-  for (let start = 0; start < files.length; start += ROLLOUT_BATCH_SIZE) {
-    const batch = await Promise.all(
-      files.slice(start, start + ROLLOUT_BATCH_SIZE).map((file) => cache.read(file, readRolloutUsage)),
-    );
-    for (const entries of batch) {
-      for (const entry of entries) {
-        if (entry.responseId) {
-          if (seenResponses.has(entry.responseId)) continue;
-          seenResponses.add(entry.responseId);
-        }
-
-        addUsage(report, entry);
+  await Promise.all(Array.from({ length: Math.min(files.length, ROLLOUT_CONCURRENCY) }, readRollouts));
+  // Keep the original file order when aggregating and deduplicating responses.
+  for (const entries of rollouts) {
+    for (const entry of entries) {
+      if (entry.responseId) {
+        if (seenResponses.has(entry.responseId)) continue;
+        seenResponses.add(entry.responseId);
       }
+
+      addUsage(report, entry);
     }
   }
 
