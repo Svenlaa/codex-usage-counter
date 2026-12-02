@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { zstdCompressSync } from "node:zlib";
+import { calculateCost } from "../pricing.js";
+
+const cli = fileURLToPath(new URL("../codex-usage.js", import.meta.url));
+
+test("reads compressed and legacy rollouts without charging mirrored or inherited usage", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "codex-usage-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const archives = path.join(root, "archived_sessions");
+  await mkdir(archives);
+
+  const usage = {
+    input_tokens: 100_000,
+    cached_input_tokens: 50_000,
+    output_tokens: 10_000,
+    reasoning_output_tokens: 2_000,
+  };
+  const inherited = { input_tokens: 1_000_000, cached_input_tokens: 0, output_tokens: 100_000 };
+  const total = { input_tokens: 1_100_000, cached_input_tokens: 50_000, output_tokens: 110_000 };
+  const timestamp = "2026-12-01T10:00:00Z";
+  const record = (ordinal, type, payload) => ({ ordinal, timestamp, type, payload });
+  const snapshot = (ordinal, totalUsage) => record(ordinal, "event_msg", {
+    type: "token_count",
+    info: { total_token_usage: totalUsage, last_token_usage: usage },
+  });
+  const context = (ordinal, model) => record(ordinal, "turn_context", { model });
+  const jsonl = (records) => records.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+
+  const legacy = jsonl([
+    context(0, "gpt-5.3-codex"),
+    snapshot(1, usage),
+    snapshot(2, usage),
+  ]);
+  const legacyPath = path.join(root, "legacy.jsonl");
+  await writeFile(legacyPath, legacy);
+  await writeFile(legacyPath + ".zst", zstdCompressSync(legacy));
+
+  const response = record(5, "token_usage_record", {
+    thread_id: "child",
+    response_id: "response-1",
+    usage,
+  });
+  const modern = jsonl([
+    record(0, "session_meta", { id: "child", subagent_history_start_ordinal: 2 }),
+    snapshot(1, inherited),
+    record(2, "event_msg", {
+      type: "thread_settings_applied",
+      thread_settings: { model: "gpt-6.2-sol", service_tier: "priority" },
+    }),
+    context(3, "gpt-6.2-sol[max]"),
+    response,
+    snapshot(6, total),
+    response,
+    record(8, "token_usage_record", { response_id: "response-2", usage }),
+  ]);
+  await writeFile(path.join(archives, "modern.jsonl.zst"), zstdCompressSync(modern));
+
+  const output = execFileSync(process.execPath, [cli, root, archives], { encoding: "utf8" });
+  assert.match(output, /gpt-5\.3-codex\s+\$0\.24/);
+  assert.match(output, /gpt-6\.2-sol\s+\$0\.82/);
+  assert.match(output, /TOTAL.*\$1\.06/);
+});
+
+test("starts legacy child deltas at the inherited snapshot and accepts a reset", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "codex-usage-legacy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = (ordinal, input_tokens) => ({
+    ordinal,
+    type: "event_msg",
+    payload: { type: "token_count", info: { total_token_usage: { input_tokens } } },
+  });
+  const events = [
+    { ordinal: 0, type: "session_meta", payload: { subagent_history_start_ordinal: 2 } },
+    snapshot(1, 200_000),
+    { ordinal: 2, type: "turn_context", payload: { model: "gpt-6.2-sol" } },
+    snapshot(3, 300_000),
+    snapshot(4, 50_000),
+  ];
+  await writeFile(path.join(root, "rollout-2026-11-29T10-00-00-example.jsonl"),
+    events.map((entry) => JSON.stringify(entry)).join("\n"));
+
+  const output = execFileSync(process.execPath, [cli, root], { encoding: "utf8" });
+  assert.match(output, /2026-11.*gpt-6\.2-sol\s+\$0\.30/);
+});
+
+test("prices cached input, cache writes, long context, and recorded service tiers", () => {
+  const usage = { inputTokens: 300_000, cachedInputTokens: 100_000, cacheWriteInputTokens: 100_000, outputTokens: 10_000 };
+  const cost = (model, serviceTier, timestamp) => calculateCost({ model, usage, serviceTier, timestamp }).toFixed(2);
+  assert.equal(cost("gpt-6.2-sol", "priority"), "2.14");
+  assert.equal(cost("gpt-6.2-sol", "batch"), "0.54");
+  assert.equal(cost("gpt-6.1-sol", "flex"), "0.54");
+  assert.equal(cost("gpt-6.2-sol", "ultrafast", "2027-03-01T07:59:59Z"), "3.21");
+  assert.equal(cost("gpt-6.2-sol", "ultrafast", "2027-03-01T08:00:00Z"), "6.42");
+  assert.equal(cost("gpt-5.6-sol", "default", "2026-11-30T12:00:00Z"), "2.18");
+  assert.equal(cost("gpt-5.6-sol", "default", "2026-12-01T12:00:00Z"), "2.80");
+  assert.equal(cost("codex-auto-review", "priority"), "0.00");
+  assert.equal(calculateCost({ model: "local-model", usage }), null);
+});

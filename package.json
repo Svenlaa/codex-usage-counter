@@ -1,13 +1,17 @@
 {
   "name": "codex-usage-counter",
   "version": "1.0.0",
-  "packageManager": "pnpm@11.1.1",
+  "packageManager": "pnpm@12.25.1",
   "type": "module",
+  "engines": {
+    "node": "^22.15.0 || >=24"
+  },
   "bin": {
     "codex-usage": "./codex-usage.js"
   },
   "scripts": {
-    "check": "node --check codex-usage.js",
+    "check": "node --check codex-usage.js && node --check pricing.js",
+    "test": "node --test",
     "start": "node codex-usage.js"
   }
 }
