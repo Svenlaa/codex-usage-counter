@@ -12,6 +12,8 @@ import { calculateCost } from "./pricing.js";
 const HOME = os.homedir();
 const codexHome = process.env.CODEX_HOME || path.join(HOME, ".codex");
 const DEFAULT_MONTHS = 3;
+const ROLLOUT_CHUNK_SIZE = 256 * 1024;
+const ROLLOUT_HEADER = /^\{"timestamp":"[^"\\]*",(?:"ordinal":\d+,)?"type":"([a-z_]+)","payload":(?:\{"type":"([a-z_]+)")?/;
 const DEFAULT_SESSION_DIRS = ["sessions", "archived_sessions"].map((dir) => path.join(codexHome, dir));
 const JETBRAINS_CACHE_ROOTS = {
   darwin: path.join(HOME, "Library", "Caches"),
@@ -273,11 +275,31 @@ async function openRollout(file) {
     actualPath = file.endsWith(".zst") ? file.slice(0, -4) : `${file}.zst`;
     return fs.promises.open(actualPath);
   });
-  const source = handle.createReadStream();
-  return actualPath.endsWith(".zst") ? compose(source, createZstdDecompress()) : source;
+  const source = handle.createReadStream({ highWaterMark: ROLLOUT_CHUNK_SIZE });
+  return actualPath.endsWith(".zst")
+    ? compose(source, createZstdDecompress({ chunkSize: ROLLOUT_CHUNK_SIZE }))
+    : source;
 }
 
 function parseJsonLine(line) {
+  // Codex writes type headers before the payload. Skip transcript records
+  // without parsing their payloads. Other layouts still go through JSON.parse.
+  const header = ROLLOUT_HEADER.exec(line);
+  if (header) {
+    const [, type, eventType] = header;
+    switch (type) {
+      case "session_meta":
+      case "turn_context":
+      case "token_usage_record":
+        break;
+      case "event_msg":
+        if (eventType && eventType !== "token_count" && eventType !== "thread_settings_applied") return null;
+        break;
+      default:
+        return null;
+    }
+  }
+
   if (!line.trim()) return null;
 
   try {

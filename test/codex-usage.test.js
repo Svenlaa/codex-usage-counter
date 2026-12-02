@@ -25,7 +25,7 @@ test("reads compressed and legacy rollouts without charging mirrored or inherite
   const inherited = { input_tokens: 1_000_000, cached_input_tokens: 0, output_tokens: 100_000 };
   const total = { input_tokens: 1_100_000, cached_input_tokens: 50_000, output_tokens: 110_000 };
   const timestamp = "2026-12-01T10:00:00Z";
-  const record = (ordinal, type, payload) => ({ ordinal, timestamp, type, payload });
+  const record = (ordinal, type, payload) => ({ timestamp, ordinal, type, payload });
   const snapshot = (ordinal, totalUsage) => record(ordinal, "event_msg", {
     type: "token_count",
     info: { total_token_usage: totalUsage, last_token_usage: usage },
@@ -51,10 +51,11 @@ test("reads compressed and legacy rollouts without charging mirrored or inherite
     record(0, "session_meta", { id: "child", subagent_history_start_ordinal: 2 }),
     snapshot(1, inherited),
     record(2, "event_msg", {
-      type: "thread_settings_applied",
       thread_settings: { model: "gpt-6.2-sol", service_tier: "priority" },
+      type: "thread_settings_applied",
     }),
     context(3, "gpt-6.2-sol[max]"),
+    record(4, "response_item", { type: "message", content: "ü".repeat(150_000) }),
     response,
     snapshot(6, total),
     response,
