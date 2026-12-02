@@ -222,7 +222,7 @@ async function* readSessionUsage(file) {
   const fallbackMonth = inferMonthFromPath(file);
   const input = await openRollout(file);
 
-  for await (const line of readUsageLines(input)) {
+  for await (const line of readUsageLines(input, () => hasResponseRecords)) {
     const record = parseJsonLine(line);
     if (!record) continue;
 
@@ -300,7 +300,7 @@ async function openRollout(file) {
     : source;
 }
 
-async function* readUsageLines(input) {
+async function* readUsageLines(input, hasResponseRecords) {
   let fragments = [];
   let discard = false;
 
@@ -316,7 +316,7 @@ async function* readUsageLines(input) {
         fragments = [];
       } else if (!discard) {
         const prefix = chunk.toString("utf8", start, Math.min(end, start + ROLLOUT_HEADER_BYTES));
-        if (isUsageLine(prefix)) {
+        if (isUsageLine(prefix, hasResponseRecords)) {
           yield end - start <= ROLLOUT_HEADER_BYTES ? prefix : chunk.toString("utf8", start, end);
         }
       }
@@ -329,7 +329,8 @@ async function* readUsageLines(input) {
 
     if (start < chunk.length && !discard) {
       // Discard the rest of a transcript line as it streams in.
-      discard = !fragments.length && !isUsageLine(chunk.toString("utf8", start, start + ROLLOUT_HEADER_BYTES));
+      const prefix = chunk.toString("utf8", start, start + ROLLOUT_HEADER_BYTES);
+      discard = !fragments.length && !isUsageLine(prefix, hasResponseRecords);
       if (!discard) fragments.push(chunk.subarray(start));
     }
   }
@@ -337,7 +338,7 @@ async function* readUsageLines(input) {
   if (fragments.length) yield Buffer.concat(fragments).toString("utf8");
 }
 
-function isUsageLine(prefix) {
+function isUsageLine(prefix, hasResponseRecords) {
   // An unfamiliar or incomplete header still goes through JSON.parse.
   const header = ROLLOUT_HEADER.exec(prefix);
   if (header) {
@@ -348,7 +349,9 @@ function isUsageLine(prefix) {
       case "token_usage_record":
         return true;
       case "event_msg":
-        return !eventType || eventType === "token_count" || eventType === "thread_settings_applied";
+        // Per-response records take precedence over mirrored cumulative snapshots.
+        return !eventType || eventType === "thread_settings_applied"
+          || (eventType === "token_count" && !hasResponseRecords());
       default:
         return false;
     }
